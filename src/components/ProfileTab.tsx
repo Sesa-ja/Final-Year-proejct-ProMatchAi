@@ -1,24 +1,92 @@
-import { useState, useRef } from 'react';
-import { UserProfile, Education, Experience, EarnedCertificate } from '../App';
+import { useEffect, useState, useRef } from 'react';
+import { UserProfile, Education, Experience, EarnedCertificate, Application, ApplicationStatus } from '../App';
 import { User, Mail, Phone, MapPin, Edit2, Check, X, Plus, Trash2, Download, Camera, LogOut, Sparkles, Share2, Wand2, FileText, Briefcase, Calendar, CheckCircle, GraduationCap, Award, Star, Globe, Edit, Info } from 'lucide-react';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Textarea } from './ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from './ui/dialog';
-import { projectId, publicAnonKey } from '../utils/supabase/info';
+import { apiFetch } from '../utils/supabase/api';
 import jsPDF from 'jspdf';
 import AICVEnhancer from './AICVEnhancer';
 import AIEthicsInfo from './AIEthicsInfo';
-import ApplicationStatusBadge from './ApplicationStatusBadge';
 import { getTranslation } from '../utils/translations';
 import AIInfoTooltip from './AIInfoTooltip';
 import { computeProfileAchievements } from '../utils/profileAchievements';
-
-const API_URL = `https://${projectId}.supabase.co/functions/v1/make-server-215f50be`;
+import { addInterviewResponseNotification, queueEmailNotification } from '../utils/notifications';
 
 // Counters to ensure unique IDs
 let educationCounter = 0;
 let experienceCounter = 0;
+
+type StoredApplication = Application & {
+  userId?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  appliedAt?: string;
+  interviewNote?: string;
+  interviewReason?: string;
+  interviewProposedAt?: string;
+  interviewMode?: 'video' | 'phone' | 'in_person';
+  interviewLocation?: string;
+  interviewAgreementStatus?: 'pending' | 'accepted' | 'rejected' | 'change_requested';
+  interviewRequestedAt?: string;
+  interviewRequestedMode?: 'video' | 'phone' | 'in_person';
+  interviewRequestedLocation?: string;
+  interviewChangeMessage?: string;
+};
+
+const STATUS_STEPS: Array<{ key: ApplicationStatus; label: string }> = [
+  { key: 'submitted', label: 'Submitted' },
+  { key: 'under_review', label: 'Under Review' },
+  { key: 'interview_scheduled', label: 'Interview' },
+  { key: 'accepted', label: 'Accepted' },
+];
+
+const normalizeApplicationStatus = (status?: string): ApplicationStatus => {
+  if (status === 'pending') return 'submitted';
+  if (
+    status === 'submitted' ||
+    status === 'under_review' ||
+    status === 'shortlisted' ||
+    status === 'interview_scheduled' ||
+    status === 'accepted' ||
+    status === 'rejected'
+  ) {
+    return status;
+  }
+  return 'submitted';
+};
+
+const getCompactStatusMeta = (status: ApplicationStatus) => {
+  const config: Record<ApplicationStatus, { label: string; className: string }> = {
+    submitted: {
+      label: 'Submitted',
+      className: 'border-amber-200 bg-amber-50 text-amber-700',
+    },
+    under_review: {
+      label: 'Under Review',
+      className: 'border-blue-200 bg-blue-50 text-blue-700',
+    },
+    shortlisted: {
+      label: 'Shortlisted',
+      className: 'border-purple-200 bg-purple-50 text-purple-700',
+    },
+    interview_scheduled: {
+      label: 'Interview',
+      className: 'border-teal-200 bg-teal-50 text-teal-700',
+    },
+    accepted: {
+      label: 'Accepted',
+      className: 'border-emerald-200 bg-gradient-to-r from-emerald-50 to-lime-50 text-emerald-700 shadow-sm',
+    },
+    rejected: {
+      label: 'Rejected',
+      className: 'border-rose-200 bg-rose-50 text-rose-700',
+    },
+  };
+
+  return config[status] || config.submitted;
+};
 
 interface ProfileTabProps {
   userProfile: UserProfile;
@@ -92,6 +160,11 @@ export default function ProfileTab({ userProfile, onLogout, onUpdateProfile }: P
   const [showAICVEnhancer, setShowAICVEnhancer] = useState(false);
   const [showAIEthics, setShowAIEthics] = useState(false);
   const [currentExperienceIndex, setCurrentExperienceIndex] = useState<number | null>(null);
+  const [rescheduleApplication, setRescheduleApplication] = useState<StoredApplication | null>(null);
+  const [rescheduleDateTime, setRescheduleDateTime] = useState('');
+  const [rescheduleMode, setRescheduleMode] = useState<'video' | 'phone' | 'in_person'>('video');
+  const [rescheduleLocation, setRescheduleLocation] = useState('');
+  const [rescheduleMessage, setRescheduleMessage] = useState('');
   const [contactData, setContactData] = useState({
     email: userProfile.email || '',
     phone: userProfile.phone || '',
@@ -105,12 +178,286 @@ export default function ProfileTab({ userProfile, onLogout, onUpdateProfile }: P
   
   const t = getTranslation(userProfile.language);
   
-  const formatDate = (dateString: string) => {
+  const formatDate = (dateString?: string) => {
+    if (!dateString) return 'Date not available';
     const date = new Date(dateString);
+    if (Number.isNaN(date.getTime())) return 'Date not available';
     return date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
   };
   
-  const applications = userProfile.applications || [];
+  const loadApplications = (): StoredApplication[] => {
+    const profileApplications = (userProfile.applications || []).map((application) => ({
+      ...application,
+      status: normalizeApplicationStatus(application.status),
+    }));
+
+    try {
+      const storedApplications = localStorage.getItem('promatchai_applications');
+      const globalApplications: StoredApplication[] = storedApplications ? JSON.parse(storedApplications) : [];
+      const userApplications = globalApplications
+        .filter((application) => String(application.userId) === String(userProfile.id))
+        .map((application) => ({
+          ...application,
+          status: normalizeApplicationStatus(application.status),
+          appliedDate: application.appliedDate || application.appliedAt || application.createdAt || new Date().toISOString(),
+        }));
+
+      const byId = new Map<string, StoredApplication>();
+      profileApplications.forEach((application) => byId.set(String(application.id), application));
+      userApplications.forEach((application) => byId.set(String(application.id), application));
+
+      return Array.from(byId.values()).sort((a, b) => {
+        const aTime = new Date(a.updatedAt || a.appliedDate || a.createdAt || 0).getTime();
+        const bTime = new Date(b.updatedAt || b.appliedDate || b.createdAt || 0).getTime();
+        return (Number.isNaN(bTime) ? 0 : bTime) - (Number.isNaN(aTime) ? 0 : aTime);
+      });
+    } catch (error) {
+      console.error('Error loading profile applications:', error);
+      return profileApplications;
+    }
+  };
+
+  const [applications, setApplications] = useState<StoredApplication[]>(loadApplications);
+
+  useEffect(() => {
+    setApplications(loadApplications());
+
+    const handleApplicationsUpdated = () => setApplications(loadApplications());
+    window.addEventListener('storage', handleApplicationsUpdated);
+    window.addEventListener('focus', handleApplicationsUpdated);
+    window.addEventListener('promatchai-applications-updated', handleApplicationsUpdated);
+
+    return () => {
+      window.removeEventListener('storage', handleApplicationsUpdated);
+      window.removeEventListener('focus', handleApplicationsUpdated);
+      window.removeEventListener('promatchai-applications-updated', handleApplicationsUpdated);
+    };
+  }, [userProfile.id, userProfile.applications]);
+
+  const getApplicationTimeline = (status: ApplicationStatus) => {
+    if (status === 'rejected') {
+      return [
+        { key: 'submitted', label: 'Submitted' },
+        { key: 'under_review', label: 'Under Review' },
+        { key: 'rejected', label: 'Rejected' },
+      ];
+    }
+
+    if (status === 'shortlisted') {
+      return [
+        { key: 'submitted', label: 'Submitted' },
+        { key: 'under_review', label: 'Under Review' },
+        { key: 'shortlisted', label: 'Shortlisted' },
+        { key: 'interview_scheduled', label: 'Interview' },
+        { key: 'accepted', label: 'Accepted' },
+      ];
+    }
+
+    return STATUS_STEPS;
+  };
+
+  const getActiveTimelineIndex = (status: ApplicationStatus, timeline: Array<{ key: string; label: string }>) => {
+    const index = timeline.findIndex((step) => step.key === status);
+    return index >= 0 ? index : 0;
+  };
+
+  const findEmployerForApplication = (application: StoredApplication) => {
+    try {
+      const storedShortlists = localStorage.getItem('promatchai_shortlists');
+      const shortlists = storedShortlists ? JSON.parse(storedShortlists) : [];
+      const shortlist = shortlists.find((record: any) =>
+        String(record.candidateId) === String(userProfile.id) &&
+        String(record.opportunityId) === String(application.jobId),
+      );
+
+      const storedJobs = localStorage.getItem('promatchai_jobs');
+      const jobs = storedJobs ? JSON.parse(storedJobs) : [];
+      const job = jobs.find((entry: any) => String(entry.id) === String(application.jobId));
+
+      const storedUsers = localStorage.getItem('promatchai_users');
+      const users = storedUsers ? JSON.parse(storedUsers) : [];
+      const employer = users.find((user: any) =>
+        String(user.id) === String(shortlist?.employerId || job?.employerId || job?.employer_id) ||
+        (
+          (user.userType === 'employer' || user.role === 'employer') &&
+          user.organizationName &&
+          application.company &&
+          String(user.organizationName).toLowerCase() === String(application.company).toLowerCase()
+        ),
+      );
+
+      return { shortlist, employer };
+    } catch (error) {
+      console.error('Error resolving employer for interview response:', error);
+      return { shortlist: null, employer: null };
+    }
+  };
+
+  const updateInterviewAgreement = (
+    applicationId: string,
+    interviewAgreementStatus: 'accepted' | 'rejected' | 'change_requested',
+    changeRequest?: {
+      requestedAt: string;
+      message: string;
+      mode?: 'video' | 'phone' | 'in_person';
+      location?: string;
+    },
+  ) => {
+    const updatedAt = new Date().toISOString();
+    const targetApplication = applications.find((application) => String(application.id) === String(applicationId));
+    const updateApplication = (application: StoredApplication) =>
+      String(application.id) === String(applicationId)
+        ? {
+            ...application,
+            interviewAgreementStatus,
+            interviewRequestedAt: changeRequest?.requestedAt,
+            interviewRequestedMode: changeRequest?.mode,
+            interviewRequestedLocation: changeRequest?.location,
+            interviewChangeMessage: changeRequest?.message,
+            updatedAt,
+          }
+        : application;
+
+    const nextApplications = applications.map(updateApplication);
+    setApplications(nextApplications);
+
+    try {
+      const storedApplications = localStorage.getItem('promatchai_applications');
+        if (storedApplications) {
+          const globalApplications: StoredApplication[] = JSON.parse(storedApplications);
+          localStorage.setItem('promatchai_applications', JSON.stringify(globalApplications.map(updateApplication)));
+        }
+
+      if (targetApplication) {
+        const { shortlist, employer } = findEmployerForApplication(targetApplication);
+        const storedShortlists = localStorage.getItem('promatchai_shortlists');
+        if (storedShortlists) {
+          const shortlists = JSON.parse(storedShortlists);
+          const updatedShortlists = shortlists.map((record: any) =>
+            String(record.candidateId) === String(userProfile.id) &&
+            String(record.opportunityId) === String(targetApplication.jobId)
+              ? {
+                  ...record,
+                  interviewAgreementStatus,
+                  interviewRequestedAt: changeRequest?.requestedAt,
+                  interviewRequestedMode: changeRequest?.mode,
+                  interviewRequestedLocation: changeRequest?.location,
+                  interviewChangeMessage: changeRequest?.message,
+                  updatedAt,
+                }
+              : record,
+          );
+          localStorage.setItem('promatchai_shortlists', JSON.stringify(updatedShortlists));
+        }
+
+        addInterviewResponseNotification(
+          employer?.id || shortlist?.employerId,
+          userProfile.name || 'Candidate',
+          targetApplication.jobTitle || 'the interview',
+          interviewAgreementStatus,
+          changeRequest,
+        );
+        queueEmailNotification(
+          employer?.email,
+          interviewAgreementStatus === 'accepted'
+            ? `Interview accepted: ${targetApplication.jobTitle}`
+            : interviewAgreementStatus === 'rejected'
+            ? `Interview declined: ${targetApplication.jobTitle}`
+            : `Interview change requested: ${targetApplication.jobTitle}`,
+          interviewAgreementStatus === 'accepted'
+            ? `${userProfile.name} accepted the proposed interview time for ${targetApplication.jobTitle}.`
+            : interviewAgreementStatus === 'rejected'
+            ? `${userProfile.name} declined the proposed interview time for ${targetApplication.jobTitle}.`
+            : `${userProfile.name} requested a new interview time for ${targetApplication.jobTitle}.\n\nRequested time: ${new Date(changeRequest?.requestedAt || '').toLocaleString()}\nPreferred format: ${changeRequest?.mode?.replace(/_/g, ' ') || 'Not specified'}\nDetails: ${changeRequest?.location || 'Not provided'}\nReason: ${changeRequest?.message || ''}`,
+        );
+
+        apiFetch(`/applications/${targetApplication.id}`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            interviewAgreementStatus,
+            interviewRequestedAt: changeRequest?.requestedAt,
+            interviewRequestedMode: changeRequest?.mode,
+            interviewRequestedLocation: changeRequest?.location,
+            interviewChangeMessage: changeRequest?.message,
+            updatedAt,
+          }),
+        }).catch(() => {
+          console.log('Application interview response sync unavailable, updated locally only');
+        });
+
+        if (shortlist?.id) {
+          apiFetch(`/shortlists/${shortlist.id}`, {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              interviewAgreementStatus,
+              interviewRequestedAt: changeRequest?.requestedAt,
+              interviewRequestedMode: changeRequest?.mode,
+              interviewRequestedLocation: changeRequest?.location,
+              interviewChangeMessage: changeRequest?.message,
+              updatedAt,
+            }),
+          }).catch(() => {
+            console.log('Shortlist interview response sync unavailable, updated locally only');
+          });
+        }
+      }
+
+      const storedUsers = localStorage.getItem('promatchai_users');
+      if (storedUsers) {
+        const users = JSON.parse(storedUsers);
+        const nextUsers = users.map((user: UserProfile) =>
+          String(user.id) === String(userProfile.id)
+            ? {
+                ...user,
+                applications: (user.applications || []).map(updateApplication),
+              }
+            : user,
+        );
+        localStorage.setItem('promatchai_users', JSON.stringify(nextUsers));
+      }
+
+      const nextProfile = {
+        ...userProfile,
+        applications: (userProfile.applications || []).map(updateApplication),
+      };
+      localStorage.setItem('promatchai_current_user', JSON.stringify(nextProfile));
+      onUpdateProfile(nextProfile);
+      window.dispatchEvent(new CustomEvent('promatchai-applications-updated', { detail: { userId: userProfile.id } }));
+      window.dispatchEvent(new CustomEvent('promatchai-interviews-updated'));
+    } catch (error) {
+      console.error('Error updating interview response:', error);
+    }
+  };
+
+  const openRescheduleDialog = (application: StoredApplication) => {
+    setRescheduleApplication(application);
+    setRescheduleDateTime(application.interviewRequestedAt || '');
+    setRescheduleMode(application.interviewRequestedMode || application.interviewMode || 'video');
+    setRescheduleLocation(application.interviewRequestedLocation || '');
+    setRescheduleMessage(application.interviewChangeMessage || '');
+  };
+
+  const submitRescheduleRequest = () => {
+    if (!rescheduleApplication || !rescheduleDateTime || !rescheduleMessage.trim()) return;
+    updateInterviewAgreement(rescheduleApplication.id, 'change_requested', {
+      requestedAt: rescheduleDateTime,
+      mode: rescheduleMode,
+      location: rescheduleLocation.trim(),
+      message: rescheduleMessage.trim(),
+    });
+    setRescheduleApplication(null);
+    setRescheduleDateTime('');
+    setRescheduleMode('video');
+    setRescheduleLocation('');
+    setRescheduleMessage('');
+  };
+
   const profileHeadline =
     userProfile.summary ||
     userProfile.preferredSectors?.[0] ||
@@ -175,11 +522,10 @@ export default function ProfileTab({ userProfile, onLogout, onUpdateProfile }: P
   const updateBackend = async (profile: UserProfile) => {
     if (profile.id) {
       try {
-        await fetch(`${API_URL}/users/${profile.id}`, {
+        await apiFetch(`/users/${profile.id}`, {
           method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${publicAnonKey}`,
           },
           body: JSON.stringify(profile),
         });
@@ -553,48 +899,227 @@ export default function ProfileTab({ userProfile, onLogout, onUpdateProfile }: P
             </h2>
             <div className="flex items-center gap-1 text-xs text-blue-600 bg-blue-50 px-2 py-1 rounded-full">
               <Briefcase className="w-3 h-3" />
-              <span>{applications.length} {applications.length === 1 ? (t.myApplications.slice(0, -1) || 'Application') : t.myApplications}</span>
+              <span>{applications.length} {applications.length === 1 ? 'application' : 'applications'}</span>
             </div>
           </div>
-          <div className="bg-white rounded-xl shadow-md p-6 hover:shadow-lg transition-shadow">
+          <div className="rounded-2xl border border-[#D8E6F2] bg-white p-3 shadow-sm sm:p-4">
           {applications.length > 0 ? (
-            <div className="space-y-4">
-              {applications.map((app) => (
-                <div
-                  key={app.id}
-                  className="border border-gray-200 rounded-lg p-4 hover:border-blue-300 hover:bg-blue-50 transition-all"
-                >
-                  <div className="flex items-start justify-between gap-4 mb-3">
-                    <div className="flex-1 min-w-0">
-                      <h4 className="text-gray-900 mb-1 truncate">{app.jobTitle}</h4>
-                      <p className="text-sm text-gray-600 mb-1">{app.company}</p>
-                      <div className="flex items-center gap-2 text-sm text-gray-500">
-                        <MapPin className="w-3 h-3" />
-                        <span>{app.location}</span>
+            <div className="space-y-3">
+              {applications.map((app) => {
+                const status = normalizeApplicationStatus(app.status);
+                const timeline = getApplicationTimeline(status);
+                const activeIndex = getActiveTimelineIndex(status, timeline);
+                const appliedAt = app.appliedDate || app.appliedAt || app.createdAt;
+                const statusMeta = getCompactStatusMeta(status);
+
+                return (
+                  <div
+                    key={app.id}
+                    className="overflow-hidden rounded-[22px] border border-[#D8E6F2] bg-[#FBFDFF] shadow-sm"
+                  >
+                    <div className="p-4 sm:p-5">
+                      <div className="mb-4">
+                        <div className="flex items-start gap-3">
+                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#EEF4FF] text-blue-600">
+                            <Briefcase className="h-5 w-5" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <h4 className="whitespace-normal break-words text-[17px] font-semibold leading-snug text-[#173B57]">
+                              {app.jobTitle || 'Untitled opportunity'}
+                            </h4>
+                            <p className="mt-1 text-sm font-medium text-slate-600">
+                              {app.company || 'Company not listed'}
+                            </p>
+
+                            <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                              <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none ${statusMeta.className}`}>
+                                <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                                {statusMeta.label}
+                              </span>
+                              {app.location && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-1 ring-1 ring-[#E2ECF5]">
+                                <MapPin className="h-3.5 w-3.5" />
+                                  {app.location}
+                                </span>
+                              )}
+                              <span className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-1 ring-1 ring-[#E2ECF5]">
+                                <Calendar className="h-3.5 w-3.5" />
+                                {t.appliedOn} {formatDate(appliedAt)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
                       </div>
+
+                      <div className={`rounded-2xl border p-3 sm:p-4 ${
+                        status === 'accepted'
+                          ? 'border-emerald-200 bg-[linear-gradient(135deg,#ECFDF5_0%,#F7FEE7_100%)] shadow-sm'
+                          : status === 'rejected'
+                          ? 'border-rose-200 bg-rose-50'
+                          : 'border-[#E2ECF5] bg-white'
+                      }`}>
+                        <div className="mb-3 flex items-center justify-between">
+                          <span className={`text-xs font-semibold uppercase tracking-[0.18em] ${
+                            status === 'accepted' ? 'text-emerald-700' : status === 'rejected' ? 'text-rose-700' : 'text-slate-500'
+                          }`}>Progress</span>
+                          {app.updatedAt && (
+                            <span className="text-xs text-slate-500">Updated {formatDate(app.updatedAt)}</span>
+                          )}
+                        </div>
+                        <div className="flex items-start justify-between gap-1">
+                          {timeline.map((step, index) => {
+                            const isComplete = index <= activeIndex;
+                            return (
+                              <div key={step.key} className="flex min-w-0 flex-1 flex-col items-center gap-2">
+                                <div className="flex w-full items-center">
+                                  {index > 0 && (
+                                    <div className={`h-0.5 flex-1 ${index <= activeIndex ? (status === 'accepted' ? 'bg-emerald-500' : status === 'rejected' ? 'bg-rose-400' : 'bg-blue-500') : 'bg-slate-200'}`} />
+                                  )}
+                                  <div
+                                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border ${
+                                      isComplete
+                                        ? status === 'rejected' && step.key === 'rejected'
+                                          ? 'border-rose-500 bg-rose-500 text-white'
+                                          : status === 'accepted'
+                                          ? 'border-emerald-500 bg-emerald-500 text-white shadow-sm shadow-emerald-200'
+                                          : 'border-blue-500 bg-blue-500 text-white'
+                                        : 'border-slate-200 bg-white text-slate-400'
+                                    }`}
+                                  >
+                                    {isComplete ? <Check className="h-3.5 w-3.5" /> : <span className="h-2 w-2 rounded-full bg-current" />}
+                                  </div>
+                                  {index < timeline.length - 1 && (
+                                    <div className={`h-0.5 flex-1 ${index < activeIndex ? (status === 'accepted' ? 'bg-emerald-500' : status === 'rejected' ? 'bg-rose-400' : 'bg-blue-500') : 'bg-slate-200'}`} />
+                                  )}
+                                </div>
+                                <span className={`text-center text-[11px] leading-tight ${isComplete ? 'font-medium text-slate-700' : 'text-slate-400'}`}>
+                                  {step.label}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {status === 'accepted' && (
+                        <div className="mt-3 overflow-hidden rounded-2xl border border-emerald-200 bg-[linear-gradient(135deg,#ECFDF5_0%,#F7FEE7_48%,#FFF7ED_100%)] p-4 text-emerald-950 shadow-sm">
+                          <div className="flex items-start gap-3">
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-emerald-500 text-white shadow-md shadow-emerald-200">
+                              <Award className="h-5 w-5" />
+                            </div>
+                            <div>
+                              <p className="font-semibold text-emerald-900">Congratulations, you were selected!</p>
+                              <p className="mt-1 text-sm leading-6 text-emerald-800">
+                                This is the final positive outcome for this application. Review any employer message for offer, onboarding, or next-step details.
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {status === 'rejected' && (
+                        <div className="mt-3 rounded-2xl border border-rose-200 bg-white p-4 text-rose-950 shadow-sm">
+                          <p className="font-semibold text-rose-800">This application was not selected</p>
+                          <p className="mt-1 text-sm leading-6 text-slate-600">
+                            Keep going. Your profile can still match other roles, and every application helps you sharpen your next opportunity.
+                          </p>
+                        </div>
+                      )}
+
+                      {app.interviewNote && (
+                        <div className="mt-3 rounded-2xl border border-teal-100 bg-[linear-gradient(135deg,#ECFDF5_0%,#EAF9FF_100%)] p-3 text-sm text-teal-950 shadow-sm">
+                          <div className="mb-2 flex items-center justify-between gap-2">
+                            <p className="font-semibold text-[#173B57]">Interview Scheduling</p>
+                            <span className="rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-teal-700 ring-1 ring-teal-100">
+                              {app.interviewAgreementStatus === 'accepted'
+                                ? 'Confirmed'
+                                : app.interviewAgreementStatus === 'rejected'
+                                ? 'Declined'
+                                : app.interviewAgreementStatus === 'change_requested'
+                                ? 'Awaiting employer'
+                                : 'Action needed'}
+                            </span>
+                          </div>
+                          <p className="mt-1">{app.interviewNote}</p>
+                          {app.interviewReason && (
+                            <p className="mt-2"><span className="font-medium">Why you were invited:</span> {app.interviewReason}</p>
+                          )}
+                          <div className="mt-3 grid gap-2 rounded-xl bg-white/70 p-3 text-teal-950">
+                            {app.interviewProposedAt && (
+                              <div><span className="font-medium">Proposed time:</span> {formatDate(app.interviewProposedAt)} at {new Date(app.interviewProposedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+                            )}
+                            {app.interviewMode && (
+                              <div><span className="font-medium">Format:</span> {app.interviewMode.replace(/_/g, ' ')}</div>
+                            )}
+                            {app.interviewLocation && (
+                              <div><span className="font-medium">Location/link:</span> {app.interviewLocation}</div>
+                            )}
+                            <div>
+                              <span className="font-medium">Your response:</span>{' '}
+                              {app.interviewAgreementStatus === 'accepted'
+                                ? 'Accepted'
+                                : app.interviewAgreementStatus === 'rejected'
+                                ? 'Declined'
+                                : app.interviewAgreementStatus === 'change_requested'
+                                ? 'Change requested'
+                                : 'Pending'}
+                            </div>
+                          </div>
+                          {(!app.interviewAgreementStatus || app.interviewAgreementStatus === 'pending') && (
+                            <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                              <button
+                                type="button"
+                                onClick={() => updateInterviewAgreement(app.id, 'accepted')}
+                                className="rounded-xl bg-teal-600 px-3 py-2 text-sm font-medium text-white hover:bg-teal-700"
+                              >
+                                Accept proposed time
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => updateInterviewAgreement(app.id, 'rejected')}
+                                className="rounded-xl border border-red-200 bg-white px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50"
+                              >
+                                Reject proposal
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openRescheduleDialog(app)}
+                                className="rounded-xl border border-teal-200 bg-white px-3 py-2 text-sm font-medium text-teal-700 hover:bg-teal-50"
+                              >
+                                Request another time
+                              </button>
+                            </div>
+                          )}
+                          {app.interviewAgreementStatus === 'change_requested' && (
+                            <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-900">
+                              <p className="font-medium">Awaiting employer response</p>
+                              {app.interviewRequestedAt && (
+                                <p className="mt-1">Requested time: {new Date(app.interviewRequestedAt).toLocaleString()}</p>
+                              )}
+                              {app.interviewRequestedMode && (
+                                <p className="mt-1">Preferred format: {app.interviewRequestedMode.replace(/_/g, ' ')}</p>
+                              )}
+                              {app.interviewRequestedLocation && (
+                                <p className="mt-1">Your details: {app.interviewRequestedLocation}</p>
+                              )}
+                              {app.interviewChangeMessage && (
+                                <p className="mt-1">Reason: {app.interviewChangeMessage}</p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {app.introduction && (
+                        <div className="mt-3 rounded-2xl border border-slate-200 bg-white p-3">
+                          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-400">Your introduction</p>
+                          <p className="mt-2 text-sm leading-6 text-slate-600">&ldquo;{app.introduction}&rdquo;</p>
+                        </div>
+                      )}
                     </div>
-                    <ApplicationStatusBadge 
-                      status={app.status}
-                      translatedLabels={{
-                        submitted: t.statusSubmitted,
-                        under_review: t.statusUnderReview,
-                        shortlisted: t.statusShortlisted,
-                        accepted: t.statusAccepted,
-                        rejected: t.statusRejected,
-                      }}
-                    />
                   </div>
-                  <div className="flex items-center gap-2 text-xs text-gray-500">
-                    <Calendar className="w-3 h-3" />
-                    <span>{t.appliedOn} {formatDate(app.appliedDate)}</span>
-                  </div>
-                  {app.introduction && (
-                    <div className="mt-3 pt-3 border-t border-gray-200">
-                      <p className="text-xs text-gray-600 italic">&ldquo;{app.introduction}&rdquo;</p>
-                    </div>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           ) : (
             <div className="text-center py-8 text-gray-500">
@@ -795,10 +1320,12 @@ export default function ProfileTab({ userProfile, onLogout, onUpdateProfile }: P
         {onLogout && (
           <button
             onClick={() => setLogoutConfirmOpen(true)}
-            className="w-full bg-gradient-to-r from-red-500 to-red-600 text-white py-3 px-4 rounded-xl shadow-lg hover:shadow-xl transition-all transform hover:scale-105 active:scale-95 flex items-center justify-center gap-2"
+            className="group flex w-full items-center justify-center gap-2 rounded-2xl border border-rose-200 bg-white px-4 py-3 text-rose-700 shadow-sm transition-all hover:-translate-y-0.5 hover:bg-rose-50 hover:shadow-md active:translate-y-0"
           >
-            <LogOut className="w-5 h-5" />
-            <span>{t.logout}</span>
+            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-100 text-rose-600 transition-colors group-hover:bg-rose-600 group-hover:text-white">
+              <LogOut className="h-4 w-4" />
+            </span>
+            <span className="font-medium">{t.logout}</span>
           </button>
         )}
       </div>
@@ -876,6 +1403,83 @@ export default function ProfileTab({ userProfile, onLogout, onUpdateProfile }: P
             <Button onClick={handleSaveContact} className="flex-1 bg-blue-600 hover:bg-blue-700">
               Save Changes
             </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(rescheduleApplication)} onOpenChange={(open) => !open && setRescheduleApplication(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Request Interview Changes</DialogTitle>
+            <DialogDescription>
+              Suggest a better time and explain why the current proposal does not work.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="rounded-xl border border-[#D8E6F2] bg-[#F7FBFE] p-3 text-sm text-slate-600">
+              <p className="font-medium text-slate-800">{rescheduleApplication?.jobTitle}</p>
+              {rescheduleApplication?.interviewProposedAt && (
+                <p className="mt-1">Current proposal: {new Date(rescheduleApplication.interviewProposedAt).toLocaleString()}</p>
+              )}
+            </div>
+            <div>
+              <label className="mb-2 block text-sm font-medium text-slate-700">Suggested date and time</label>
+              <Input
+                type="datetime-local"
+                value={rescheduleDateTime}
+                onChange={(event) => setRescheduleDateTime(event.target.value)}
+              />
+            </div>
+            <div>
+              <label className="mb-2 block text-sm font-medium text-slate-700">Preferred interview format</label>
+              <select
+                value={rescheduleMode}
+                onChange={(event) => setRescheduleMode(event.target.value as 'video' | 'phone' | 'in_person')}
+                className="flex h-10 w-full rounded-md border border-input bg-input-background px-3 py-2 text-sm outline-none focus:border-ring focus:ring-ring/50 focus:ring-[3px]"
+              >
+                <option value="video">Video call</option>
+                <option value="phone">Call</option>
+                <option value="in_person">Face to face</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-2 block text-sm font-medium text-slate-700">
+                {rescheduleMode === 'in_person' ? 'Suggested location / address' : 'Platform, number, or link'}
+              </label>
+              <Input
+                value={rescheduleLocation}
+                onChange={(event) => setRescheduleLocation(event.target.value)}
+                placeholder={
+                  rescheduleMode === 'video'
+                    ? 'Google Meet, Teams, Zoom, WhatsApp video link...'
+                    : rescheduleMode === 'phone'
+                    ? 'WhatsApp number, Teams call link, phone number...'
+                    : 'Preferred address, campus, office, or map link...'
+                }
+              />
+            </div>
+            <div>
+              <label className="mb-2 block text-sm font-medium text-slate-700">Reason or message</label>
+              <Textarea
+                rows={4}
+                value={rescheduleMessage}
+                onChange={(event) => setRescheduleMessage(event.target.value)}
+                placeholder="Example: I have a class at that time. I am available later the same day."
+              />
+            </div>
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <Button type="button" variant="outline" onClick={() => setRescheduleApplication(null)}>
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                onClick={submitRescheduleRequest}
+                disabled={!rescheduleDateTime || !rescheduleMessage.trim()}
+                className="bg-teal-600 hover:bg-teal-700"
+              >
+                Submit Request
+              </Button>
+            </div>
           </div>
         </DialogContent>
       </Dialog>

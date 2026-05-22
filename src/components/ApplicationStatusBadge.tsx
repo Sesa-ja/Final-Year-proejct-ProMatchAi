@@ -42,12 +42,12 @@ export default function ApplicationStatusBadge({ status, translatedLabels }: App
     },
     accepted: {
       icon: CheckCircle,
-      color: 'bg-green-100 text-green-700 border-green-300',
+      color: 'bg-gradient-to-r from-emerald-50 to-lime-50 text-emerald-700 border-emerald-300 shadow-sm',
       label: translatedLabels.accepted,
     },
     rejected: {
       icon: XCircle,
-      color: 'bg-red-100 text-red-700 border-red-300',
+      color: 'bg-rose-50 text-rose-700 border-rose-200',
       label: translatedLabels.rejected,
     },
   };

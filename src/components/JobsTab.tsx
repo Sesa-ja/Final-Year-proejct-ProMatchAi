@@ -2,36 +2,41 @@ import { useEffect, useMemo, useState } from 'react';
 import { UserProfile, Application } from '../App';
 import {
   BookOpen,
+  Building2,
   CheckCircle,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Globe,
+  Image,
   MapPin,
   Search,
   Send,
   Sparkles,
   X,
 } from 'lucide-react';
-import { projectId, publicAnonKey } from '../utils/supabase/info';
-import { calculateAIMatchDetails } from '../utils/aiMatching';
+import { apiFetch } from '../utils/supabase/api';
+import { supabase } from '../utils/supabase/client';
+import { calculateAIMatchDetails, calculateAIMatchScore, getMatchingUserSkills } from '../utils/aiMatching';
 import { getTranslation } from '../utils/translations';
 import AIInfoTooltip from './AIInfoTooltip';
 import { filterDeletedJobs, mergeJobCollections } from '../utils/jobVisibility';
-import { addApplicationSubmittedNotification } from '../utils/notifications';
-
-const API_URL = `https://${projectId}.supabase.co/functions/v1/make-server-215f50be`;
+import { addApplicationSubmittedNotification, addNewApplicantNotification } from '../utils/notifications';
+import { toast } from './ui/toast';
 
 let applicationCounter = 0;
 
 interface JobsTabProps {
   userProfile: UserProfile;
   onBack?: () => void;
+  onUpdateProfile?: (profile: UserProfile) => void;
 }
 
 interface Job {
   id: string;
   title: string;
   company: string;
+  employerId?: string;
   location: string;
   type: string;
   logo: string;
@@ -41,11 +46,33 @@ interface Job {
   description: string;
   salary?: string;
   requirements?: string[];
+  preferredSkills?: string[];
+  gallery?: string[];
+  companyProfile?: CompanyProfile;
 }
 
 type JobFilter = 'all' | 'fulltime' | 'freelance' | 'internship';
+type JobDetailTab = 'description' | 'gallery' | 'company';
 
-export default function JobsTab({ userProfile }: JobsTabProps) {
+interface CompanyProfile {
+  id?: string;
+  ownerId?: string;
+  name: string;
+  ownerName?: string;
+  email?: string;
+  logo?: string;
+  description?: string;
+  industry?: string;
+  companySize?: string;
+  location?: string;
+  website?: string;
+  hiringAreas?: string;
+  opportunityTypes?: string[];
+  workModes?: string[];
+  preferredSkills?: string[] | string;
+}
+
+export default function JobsTab({ userProfile, onUpdateProfile }: JobsTabProps) {
   const [expandedJob, setExpandedJob] = useState<string | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [loading, setLoading] = useState(true);
@@ -56,25 +83,106 @@ export default function JobsTab({ userProfile }: JobsTabProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [jobFilter, setJobFilter] = useState<JobFilter>('all');
   const [introduction, setIntroduction] = useState('');
+  const [activeDetailTabs, setActiveDetailTabs] = useState<Record<string, JobDetailTab>>({});
+  const [companyProfiles, setCompanyProfiles] = useState<CompanyProfile[]>([]);
 
   const t = getTranslation(userProfile.language);
 
   useEffect(() => {
     fetchJobs();
     fetchApplications();
+    fetchCompanyProfiles();
   }, []);
+
+  useEffect(() => {
+    if (jobs.length === 0) return;
+    const focusJobId = localStorage.getItem('promatchai_focus_job_id');
+    if (!focusJobId) return;
+    const focusedJob = jobs.find((job) => String(job.id) === focusJobId);
+    if (!focusedJob) return;
+
+    setExpandedJob(String(focusedJob.id));
+    setActiveDetailTab(String(focusedJob.id), 'description');
+    setSelectedJob(focusedJob);
+    setShowApplicationModal(true);
+    setIntroduction('');
+    localStorage.removeItem('promatchai_focus_job_id');
+  }, [jobs]);
+
+  useEffect(() => {
+    if (companyProfiles.length === 0) return;
+    setJobs((currentJobs) =>
+      currentJobs.map((job) => ({
+        ...job,
+        companyProfile: findCompanyProfile(job, companyProfiles),
+      })),
+    );
+  }, [companyProfiles]);
+
+  const normalizeCompanyName = (value?: string) => (value || '').trim().toLowerCase();
+
+  const normalizeProfile = (profile: any): CompanyProfile => ({
+    id: profile.id || profile.employerOrganizationId,
+    ownerId: profile.owner_id || profile.ownerId || profile.id,
+    name: profile.organization_name || profile.organizationName || profile.name || 'Company',
+    ownerName: profile.ownerName || profile.name,
+    email: profile.email,
+    logo: profile.logo_url || profile.organizationLogo,
+    description: profile.description || profile.organizationDescription || profile.companyCulture || profile.mission,
+    industry: profile.industry,
+    companySize: profile.companySize,
+    location: profile.location,
+    website: profile.website,
+    hiringAreas: profile.hiringAreas,
+    opportunityTypes: profile.opportunityTypes,
+    workModes: profile.workModes,
+    preferredSkills: profile.preferredSkills,
+  });
+
+  const findCompanyProfile = (job: Pick<Job, 'employerId' | 'company'>, profiles = companyProfiles) =>
+    profiles.find((profile) => String(profile.ownerId || '') === String(job.employerId || '')) ||
+    profiles.find((profile) => normalizeCompanyName(profile.name) === normalizeCompanyName(job.company));
+
+  const fetchCompanyProfiles = async () => {
+    const profiles: CompanyProfile[] = [];
+
+    try {
+      const storedUsers = localStorage.getItem('promatchai_users');
+      const users = storedUsers ? JSON.parse(storedUsers) : [];
+      users
+        .filter((user: any) => (user.role || user.userType) === 'employer' || user.organizationName)
+        .forEach((user: any) => profiles.push(normalizeProfile(user)));
+    } catch (error) {
+      console.error('Error loading cached employer profiles:', error);
+    }
+
+    try {
+      const { data, error } = await supabase.from('employers').select('*');
+      if (!error && Array.isArray(data)) {
+        data.forEach((row) => profiles.push(normalizeProfile({ ...(row.data || {}), ...row })));
+      }
+    } catch (error) {
+      console.log('Employer profiles unavailable, using cached company data');
+    }
+
+    const uniqueProfiles = profiles.filter(
+      (profile, index, list) =>
+        index ===
+        list.findIndex(
+          (item) =>
+            String(item.ownerId || item.id || normalizeCompanyName(item.name)) ===
+            String(profile.ownerId || profile.id || normalizeCompanyName(profile.name)),
+        ),
+    );
+
+    setCompanyProfiles(uniqueProfiles);
+  };
 
   const mapJob = (job: any): Job => {
     const userSkills = userProfile.skills || [];
     const jobSkills = job.requiredSkills || [];
 
-    const matchingSkills = userSkills.filter((skill) =>
-      jobSkills.some(
-        (jobSkill: string) =>
-          jobSkill.toLowerCase().includes(skill.toLowerCase()) ||
-          skill.toLowerCase().includes(jobSkill.toLowerCase()),
-      ),
-    );
+    const matchingSkills = getMatchingUserSkills(userSkills, jobSkills);
 
     const missingSkills = jobSkills.filter(
       (jobSkill: string) =>
@@ -85,13 +193,13 @@ export default function JobsTab({ userProfile }: JobsTabProps) {
         ),
     );
 
-    const matchScore =
-      jobSkills.length > 0 ? Math.round((matchingSkills.length / jobSkills.length) * 100) : 50;
+    const matchScore = calculateAIMatchScore(userSkills, jobSkills);
 
     return {
       id: String(job.id),
       title: job.title || 'Untitled opportunity',
       company: job.company || 'Company',
+      employerId: job.employerId || job.employer_id,
       location: job.location || 'Location not specified',
       type: job.type || 'Full-time',
       logo: job.logo || '💼',
@@ -101,6 +209,15 @@ export default function JobsTab({ userProfile }: JobsTabProps) {
       description: job.description || 'No description available.',
       salary: job.salary,
       requirements: job.requiredSkills || [],
+      preferredSkills: job.preferredSkills || [],
+      gallery: job.gallery || job.galleryImages || job.images || [job.logo, job.companyLogo, job.organizationLogo].filter(Boolean),
+      companyProfile: findCompanyProfile(
+        {
+          employerId: job.employerId || job.employer_id,
+          company: job.company || 'Company',
+        },
+        companyProfiles,
+      ),
     };
   };
 
@@ -119,9 +236,7 @@ export default function JobsTab({ userProfile }: JobsTabProps) {
         setLoading(false);
       }
 
-      const response = await fetch(`${API_URL}/jobs`, {
-        headers: { Authorization: `Bearer ${publicAnonKey}` },
-      });
+      const response = await apiFetch('/jobs');
 
       if (!response.ok) {
         throw new Error('Backend unavailable');
@@ -154,9 +269,7 @@ export default function JobsTab({ userProfile }: JobsTabProps) {
       }
 
       try {
-        const response = await fetch(`${API_URL}/applications`, {
-          headers: { Authorization: `Bearer ${publicAnonKey}` },
-        });
+        const response = await apiFetch('/applications');
 
         if (response.ok) {
           const result = await response.json();
@@ -178,12 +291,12 @@ export default function JobsTab({ userProfile }: JobsTabProps) {
 
   const openApplicationModal = (job: Job) => {
     if (!userProfile.id) {
-      alert('Please complete your profile first.');
+      toast.warning('Complete your profile before applying so employers can review your details.', 'Profile Required');
       return;
     }
 
     if (appliedJobs.has(job.id)) {
-      alert('You have already applied to this job!');
+      toast.info('You have already applied for this opportunity. Track it from Profile > My Applications.', 'Already Applied');
       return;
     }
 
@@ -196,13 +309,14 @@ export default function JobsTab({ userProfile }: JobsTabProps) {
     if (!selectedJob || !userProfile.id) return;
 
     if (!introduction.trim()) {
-      alert('Please provide an introduction.');
+      toast.warning('Please add a short introduction before submitting your application.', 'Introduction Required');
       return;
     }
 
     setApplyingJobId(selectedJob.id);
 
     try {
+      const employerId = selectedJob.employerId || selectedJob.companyProfile?.ownerId;
       const newApplication: Application = {
         id: `app-${Date.now()}-${applicationCounter++}`,
         jobId: selectedJob.id,
@@ -215,27 +329,42 @@ export default function JobsTab({ userProfile }: JobsTabProps) {
       };
 
       try {
+        const nextProfileApplications = [
+          ...(userProfile.applications || []).filter((application) => String(application.id) !== String(newApplication.id)),
+          newApplication,
+        ];
+        const nextProfile = { ...userProfile, applications: nextProfileApplications };
         const storedUsers = localStorage.getItem('promatchai_users');
         if (storedUsers) {
           const users = JSON.parse(storedUsers);
           const userIndex = users.findIndex((user: any) => user.id === userProfile.id);
           if (userIndex !== -1) {
             const currentApplications = users[userIndex].applications || [];
-            users[userIndex].applications = [...currentApplications, newApplication];
+            users[userIndex].applications = [
+              ...currentApplications.filter((application: Application) => String(application.id) !== String(newApplication.id)),
+              newApplication,
+            ];
             localStorage.setItem('promatchai_users', JSON.stringify(users));
           }
         }
+        localStorage.setItem('promatchai_current_user', JSON.stringify(nextProfile));
+        onUpdateProfile?.(nextProfile);
 
         const storedApplications = localStorage.getItem('promatchai_applications');
         const applications = storedApplications ? JSON.parse(storedApplications) : [];
         applications.push({
           ...newApplication,
           userId: userProfile.id,
+          employerId,
           userName: userProfile.name,
           userEmail: userProfile.email || '',
+          userSkills: userProfile.skills || [],
+          requiredSkills: selectedJob.requirements || [],
+          matchScore: selectedJob.matchScore,
           createdAt: newApplication.appliedDate,
         });
         localStorage.setItem('promatchai_applications', JSON.stringify(applications));
+        window.dispatchEvent(new CustomEvent('promatchai-applications-updated', { detail: { userId: userProfile.id } }));
       } catch (error) {
         console.error('Error saving application to localStorage:', error);
       }
@@ -244,19 +373,26 @@ export default function JobsTab({ userProfile }: JobsTabProps) {
       setShowApplicationModal(false);
       setSelectedJob(null);
       addApplicationSubmittedNotification(userProfile.id, newApplication.jobTitle, newApplication.company);
-      alert(
-        `Successfully applied to ${selectedJob.title} at ${selectedJob.company}! The employer will review your application.`,
+      addNewApplicantNotification(
+        employerId,
+        userProfile.name || 'Candidate',
+        selectedJob.title,
+        userProfile.email || '',
+      );
+      toast.success(
+        `Your application for ${selectedJob.title} at ${selectedJob.company} has been sent. Track updates in Profile > My Applications.`,
+        'Application Submitted',
       );
 
-      fetch(`${API_URL}/applications`, {
+      apiFetch('/applications', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${publicAnonKey}`,
         },
         body: JSON.stringify({
           id: newApplication.id,
           userId: userProfile.id,
+          employerId,
           jobId: selectedJob.id,
           status: 'submitted',
           appliedAt: newApplication.appliedDate,
@@ -265,6 +401,9 @@ export default function JobsTab({ userProfile }: JobsTabProps) {
           userEmail: userProfile.email || '',
           jobTitle: selectedJob.title,
           company: selectedJob.company,
+          userSkills: userProfile.skills || [],
+          requiredSkills: selectedJob.requirements || [],
+          matchScore: selectedJob.matchScore,
           introduction,
         }),
       }).catch(() => {
@@ -272,7 +411,7 @@ export default function JobsTab({ userProfile }: JobsTabProps) {
       });
     } catch (error) {
       console.error('Error applying to job:', error);
-      alert('Failed to submit application. Please try again.');
+      toast.error('We could not submit your application. Please try again.', 'Application Failed');
     } finally {
       setApplyingJobId(null);
     }
@@ -280,6 +419,12 @@ export default function JobsTab({ userProfile }: JobsTabProps) {
 
   const toggleJobExpand = (jobId: string) => {
     setExpandedJob(expandedJob === jobId ? null : jobId);
+  };
+
+  const getActiveDetailTab = (jobId: string): JobDetailTab => activeDetailTabs[jobId] || 'description';
+
+  const setActiveDetailTab = (jobId: string, tab: JobDetailTab) => {
+    setActiveDetailTabs((tabs) => ({ ...tabs, [jobId]: tab }));
   };
 
   const filteredJobs = useMemo(() => {
@@ -406,6 +551,12 @@ export default function JobsTab({ userProfile }: JobsTabProps) {
             {filteredJobs.map((job) => {
               const hasApplied = appliedJobs.has(job.id);
               const isApplying = applyingJobId === job.id;
+              const activeDetailTab = getActiveDetailTab(job.id);
+              const companyProfile = job.companyProfile || findCompanyProfile(job);
+              const companyPreferredSkills = Array.isArray(companyProfile?.preferredSkills)
+                ? companyProfile?.preferredSkills.join(', ')
+                : companyProfile?.preferredSkills;
+              const galleryImages = (job.gallery || []).filter((item) => String(item || '').startsWith('data:') || String(item || '').startsWith('http'));
               const aiMatchDetails = calculateAIMatchDetails(
                 job.matchingSkills,
                 job.requirements || [],
@@ -537,58 +688,160 @@ export default function JobsTab({ userProfile }: JobsTabProps) {
                   {expandedJob === job.id && (
                     <div className="border-t border-[#E2EAF2] bg-[#F8FBFE] p-5">
                       <div className="mb-4 grid grid-cols-3 gap-2">
-                        <div className="rounded-xl bg-[#EAF2FF] px-3 py-2 text-center text-sm font-medium text-[#2E63C3]">
+                        <button
+                          type="button"
+                          onClick={() => setActiveDetailTab(job.id, 'description')}
+                          className={`rounded-xl px-3 py-2 text-center text-sm font-medium transition ${
+                            activeDetailTab === 'description'
+                              ? 'bg-[#EAF2FF] text-[#2E63C3]'
+                              : 'bg-white text-[#7A8FA4] hover:bg-[#EEF6FF] hover:text-[#2E63C3]'
+                          }`}
+                        >
                           Job Desc.
-                        </div>
-                        <div className="rounded-xl bg-white px-3 py-2 text-center text-sm font-medium text-[#7A8FA4]">
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveDetailTab(job.id, 'gallery')}
+                          className={`rounded-xl px-3 py-2 text-center text-sm font-medium transition ${
+                            activeDetailTab === 'gallery'
+                              ? 'bg-[#EAF2FF] text-[#2E63C3]'
+                              : 'bg-white text-[#7A8FA4] hover:bg-[#EEF6FF] hover:text-[#2E63C3]'
+                          }`}
+                        >
                           Gallery
-                        </div>
-                        <div className="rounded-xl bg-white px-3 py-2 text-center text-sm font-medium text-[#7A8FA4]">
-                          Skills
-                        </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveDetailTab(job.id, 'company')}
+                          className={`rounded-xl px-3 py-2 text-center text-sm font-medium transition ${
+                            activeDetailTab === 'company'
+                              ? 'bg-[#EAF2FF] text-[#2E63C3]'
+                              : 'bg-white text-[#7A8FA4] hover:bg-[#EEF6FF] hover:text-[#2E63C3]'
+                          }`}
+                        >
+                          Company Profile
+                        </button>
                       </div>
 
-                      <div>
-                        <h4 className="mb-2 text-gray-900">Job Description</h4>
-                        <p className="rounded-2xl border border-[#E6EEF5] bg-white px-4 py-3 text-sm leading-7 text-gray-600 shadow-sm">
-                          {job.description}
-                        </p>
-                      </div>
-
-                      {job.requirements && job.requirements.length > 0 && (
-                        <div className="mt-5">
-                          <h4 className="mb-2 text-gray-900">Requirements</h4>
-                          <div className="rounded-2xl border border-[#E6EEF5] bg-white px-4 py-3 shadow-sm">
-                            <ul className="list-inside list-disc space-y-1">
-                              {job.requirements.map((requirement, index) => (
-                                <li key={index} className="text-sm text-gray-600">
-                                  {requirement}
-                                </li>
-                              ))}
-                            </ul>
+                      {activeDetailTab === 'description' && (
+                        <>
+                          <div>
+                            <h4 className="mb-2 text-gray-900">Job Description</h4>
+                            <p className="rounded-2xl border border-[#E6EEF5] bg-white px-4 py-3 text-sm leading-7 text-gray-600 shadow-sm">
+                              {job.description}
+                            </p>
                           </div>
+
+                          {job.requirements && job.requirements.length > 0 && (
+                            <div className="mt-5">
+                              <h4 className="mb-2 text-gray-900">Requirements</h4>
+                              <div className="rounded-2xl border border-[#E6EEF5] bg-white px-4 py-3 shadow-sm">
+                                <ul className="list-inside list-disc space-y-1">
+                                  {job.requirements.map((requirement, index) => (
+                                    <li key={index} className="text-sm text-gray-600">
+                                      {requirement}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            </div>
+                          )}
+
+                          {job.missingSkills.length > 0 && (
+                            <div className="mt-5">
+                              <h4 className="mb-2 text-gray-900">Build Missing Skills</h4>
+                              <div className="space-y-2">
+                                {job.missingSkills.map((skill) => (
+                                  <div
+                                    key={skill}
+                                    className="flex items-center justify-between rounded-2xl border border-[#E6EEF5] bg-white p-3 shadow-sm"
+                                  >
+                                    <div>
+                                      <div className="text-gray-900">{skill}</div>
+                                      <div className="text-sm text-gray-600">Find courses in the Learn tab</div>
+                                    </div>
+                                    <button className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#0FAF8E] to-[#19C37D] px-4 py-2 text-sm text-white transition-colors hover:from-[#0C9A7D] hover:to-[#15AE70]">
+                                      <BookOpen className="h-4 w-4" />
+                                      <span>Learn</span>
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      )}
+
+                      {activeDetailTab === 'gallery' && (
+                        <div>
+                          <h4 className="mb-2 text-gray-900">Gallery</h4>
+                          {galleryImages.length > 0 ? (
+                            <div className="grid gap-3 sm:grid-cols-2">
+                              {galleryImages.map((image, index) => (
+                                <div key={`${job.id}-gallery-${index}`} className="overflow-hidden rounded-2xl border border-[#E6EEF5] bg-white shadow-sm">
+                                  <img src={image} alt={`${job.company} gallery ${index + 1}`} className="h-40 w-full object-cover" />
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="rounded-2xl border border-dashed border-[#CBDCEB] bg-white px-4 py-8 text-center shadow-sm">
+                              <Image className="mx-auto mb-3 h-8 w-8 text-[#8AA0B5]" />
+                              <p className="text-sm font-medium text-[#24455F]">No gallery images yet</p>
+                              <p className="mt-1 text-xs text-[#7A8FA4]">The employer has not added workplace or company images.</p>
+                            </div>
+                          )}
                         </div>
                       )}
 
-                      {job.missingSkills.length > 0 && (
-                        <div className="mt-5">
-                          <h4 className="mb-2 text-gray-900">Build Missing Skills</h4>
-                          <div className="space-y-2">
-                            {job.missingSkills.map((skill) => (
-                              <div
-                                key={skill}
-                                className="flex items-center justify-between rounded-2xl border border-[#E6EEF5] bg-white p-3 shadow-sm"
-                              >
-                                <div>
-                                  <div className="text-gray-900">{skill}</div>
-                                  <div className="text-sm text-gray-600">Find courses in the Learn tab</div>
-                                </div>
-                                <button className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#0FAF8E] to-[#19C37D] px-4 py-2 text-sm text-white transition-colors hover:from-[#0C9A7D] hover:to-[#15AE70]">
-                                  <BookOpen className="h-4 w-4" />
-                                  <span>Learn</span>
-                                </button>
+                      {activeDetailTab === 'company' && (
+                        <div>
+                          <h4 className="mb-2 text-gray-900">Company Profile</h4>
+                          <div className="rounded-2xl border border-[#E6EEF5] bg-white p-4 shadow-sm">
+                            <div className="mb-4 flex items-start gap-3">
+                              <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-[#EEF3FA] text-[#2E63C3]">
+                                {companyProfile?.logo ? (
+                                  <img src={companyProfile.logo} alt="" className="h-full w-full object-cover" />
+                                ) : (
+                                  <Building2 className="h-6 w-6" />
+                                )}
                               </div>
-                            ))}
+                              <div className="min-w-0">
+                                <p className="font-semibold text-[#173B57]">{companyProfile?.name || job.company}</p>
+                                <p className="mt-1 text-xs text-[#7A8FA4]">
+                                  {[companyProfile?.industry, companyProfile?.companySize].filter(Boolean).join(' • ') || 'Company details not fully completed'}
+                                </p>
+                              </div>
+                            </div>
+
+                            <p className="text-sm leading-7 text-gray-600">
+                              {companyProfile?.description || 'This employer has not added a company description yet.'}
+                            </p>
+
+                            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                              {[
+                                ['Location', companyProfile?.location],
+                                ['Hiring focus', companyProfile?.hiringAreas || companyProfile?.opportunityTypes?.join(', ')],
+                                ['Work options', companyProfile?.workModes?.join(', ')],
+                                ['Preferred skills', companyPreferredSkills],
+                              ].map(([label, value]) => (
+                                <div key={label} className="rounded-xl bg-[#F8FBFE] px-3 py-2">
+                                  <p className="text-[11px] uppercase tracking-wide text-[#8AA0B5]">{label}</p>
+                                  <p className="mt-1 text-sm text-[#24455F]">{value || 'Not set'}</p>
+                                </div>
+                              ))}
+                            </div>
+
+                            {companyProfile?.website && (
+                              <a
+                                href={companyProfile.website}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="mt-4 inline-flex items-center gap-2 rounded-xl border border-[#BFD6F4] px-3 py-2 text-sm font-medium text-[#2E63C3] hover:bg-[#EEF6FF]"
+                              >
+                                <Globe className="h-4 w-4" />
+                                Visit company website
+                              </a>
+                            )}
                           </div>
                         </div>
                       )}

@@ -36,13 +36,18 @@ export default function CourseManagementPanel({
             <div className="flex items-start justify-between">
               <div className="flex-1">
                 <h3 className="text-gray-900">{course.title}</h3>
-                <p className="text-sm text-gray-600">{course.duration}</p>
+                <p className="text-sm text-gray-600">
+                  {[course.category, course.level, course.duration].filter(Boolean).join(' · ')}
+                </p>
                 <p className="mt-1 text-sm text-gray-500">{course.description}</p>
-                <div className="mt-2 flex gap-2">
+                <div className="mt-2 flex flex-wrap gap-2">
                   <Badge variant={course.status === 'active' ? 'default' : 'secondary'}>
                     {course.status}
                   </Badge>
                   {course.offlineAvailable && <Badge variant="outline">Offline Available</Badge>}
+                  {course.pricing?.isFreeForRefugees && <Badge variant="outline">Free for verified refugees</Badge>}
+                  {course.modules?.length ? <Badge variant="secondary">{course.modules.length} modules</Badge> : null}
+                  {course.certificateEnabled && <Badge variant="outline">Certificate</Badge>}
                 </div>
               </div>
               <div className="flex gap-2">

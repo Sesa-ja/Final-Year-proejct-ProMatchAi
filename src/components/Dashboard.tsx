@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { UserProfile } from '../App';
 import { Sparkles, TrendingUp, Award, BookOpen, MapPin, Briefcase, ChevronRight, Calendar } from 'lucide-react';
 import { Card } from './ui/card';
-import { projectId, publicAnonKey } from '../utils/supabase/info';
+import { apiFetch } from '../utils/supabase/api';
 import TranslationIndicator from './TranslationIndicator';
 import { getTranslation } from '../utils/translations';
 import { calculateAIMatchDetails } from '../utils/aiMatching';
@@ -12,11 +12,10 @@ import ApplicationStatusBadge from './ApplicationStatusBadge';
 import { recommendOpportunitiesForCandidate } from '../utils/recommendations';
 import { filterDeletedJobs } from '../utils/jobVisibility';
 
-const API_URL = `https://${projectId}.supabase.co/functions/v1/make-server-215f50be`;
-
 interface DashboardProps {
   userProfile: UserProfile;
   onUpdateProfile: (profile: UserProfile) => void;
+  onOpenJobs?: () => void;
 }
 
 type RecommendedJob = {
@@ -98,7 +97,7 @@ const categories = [
   { name: 'Logistics', icon: '🚚', color: 'bg-yellow-100 text-yellow-700' },
 ];
 
-export default function Dashboard({ userProfile, onUpdateProfile }: DashboardProps) {
+export default function Dashboard({ userProfile, onUpdateProfile, onOpenJobs }: DashboardProps) {
   const [showAICareerChat, setShowAICareerChat] = useState(false);
   const [showSkillMatchingFlow, setShowSkillMatchingFlow] = useState(false);
   const [showMyApplications, setShowMyApplications] = useState(false);
@@ -184,12 +183,22 @@ export default function Dashboard({ userProfile, onUpdateProfile }: DashboardPro
   useEffect(() => {
     fetchRecommendedJobs();
     fetchCourses();
-  }, [userProfile.id, userProfile.language, userProfile.location, userProfile.skills.length, userProfile.badges.length]);
+  }, [
+    userProfile.id,
+    userProfile.language,
+    userProfile.location,
+    userProfile.skills.length,
+    userProfile.badges.length,
+    userProfile.experience.length,
+    userProfile.education.length,
+    userProfile.learning?.length,
+  ]);
 
   const mapRecommendedJobs = (recommendations: any[]) =>
     recommendations.map((entry: any) => {
       const job = entry.opportunity || entry.item || entry;
       const reciprocalScore = entry.score || entry.breakdown?.reciprocalScore || 0;
+      const matchScore = Math.max(0, Math.min(100, Math.round(reciprocalScore * 100)));
 
       return {
         ...job,
@@ -198,7 +207,7 @@ export default function Dashboard({ userProfile, onUpdateProfile }: DashboardPro
         location: job.location || 'Location not specified',
         logo: job.logo || '💼',
         requiredSkills: job.requiredSkills || [],
-        matchScore: Math.round(reciprocalScore * 100),
+        matchScore,
         explanations: entry.breakdown?.explanations || [],
       };
     });
@@ -206,11 +215,16 @@ export default function Dashboard({ userProfile, onUpdateProfile }: DashboardPro
   const fetchRecommendedJobs = async () => {
     try {
       let hasRealJobSource = false;
+      let availableJobs: any[] = [];
+
+      const cachedJobs = localStorage.getItem('promatchai_jobs');
+      if (cachedJobs) {
+        availableJobs = filterDeletedJobs(JSON.parse(cachedJobs));
+        hasRealJobSource = true;
+      }
 
       if (userProfile.id) {
-        const response = await fetch(`${API_URL}/recommendations/opportunities/${userProfile.id}?topK=3`, {
-          headers: { Authorization: `Bearer ${publicAnonKey}` },
-        });
+        const response = await apiFetch(`/recommendations/opportunities/${userProfile.id}?topK=3`);
 
         if (response.ok) {
           const result = await response.json();
@@ -224,11 +238,25 @@ export default function Dashboard({ userProfile, onUpdateProfile }: DashboardPro
         }
       }
 
-      const cachedJobs = localStorage.getItem('promatchai_jobs');
-      if (cachedJobs) {
+      if (availableJobs.length === 0) {
+        try {
+          const jobsResponse = await apiFetch('/jobs');
+          if (jobsResponse.ok) {
+            const jobsResult = await jobsResponse.json();
+            if (jobsResult.success && Array.isArray(jobsResult.data)) {
+              availableJobs = filterDeletedJobs(jobsResult.data);
+              localStorage.setItem('promatchai_jobs', JSON.stringify(availableJobs));
+              hasRealJobSource = true;
+            }
+          }
+        } catch (jobsError) {
+          console.log('Jobs endpoint unavailable for recommendation fallback');
+        }
+      }
+
+      if (availableJobs.length > 0) {
         hasRealJobSource = true;
-        const visibleJobs = filterDeletedJobs(JSON.parse(cachedJobs));
-        const recommendations = recommendOpportunitiesForCandidate(userProfile, visibleJobs, undefined, 3);
+        const recommendations = recommendOpportunitiesForCandidate(userProfile, availableJobs, undefined, 3);
         if (recommendations.length > 0) {
           setJobs(mapRecommendedJobs(recommendations));
           return;
@@ -246,6 +274,11 @@ export default function Dashboard({ userProfile, onUpdateProfile }: DashboardPro
     setJobs([]);
   };
 
+  const openRecommendedJob = (job: RecommendedJob) => {
+    localStorage.setItem('promatchai_focus_job_id', String(job.id));
+    onOpenJobs?.();
+  };
+
   const fetchCourses = async () => {
     try {
       // Try localStorage first
@@ -256,9 +289,7 @@ export default function Dashboard({ userProfile, onUpdateProfile }: DashboardPro
       }
 
       // Try to fetch from backend in the background
-      const response = await fetch(`${API_URL}/courses`, {
-        headers: { Authorization: `Bearer ${publicAnonKey}` },
-      });
+      const response = await apiFetch('/courses');
       
       if (!response.ok) throw new Error('Backend unavailable');
       
@@ -470,7 +501,7 @@ export default function Dashboard({ userProfile, onUpdateProfile }: DashboardPro
                             <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-200">
                               <div
                                 className={`h-full rounded-full bg-gradient-to-r ${topTone.accent}`}
-                                style={{ width: `${Math.max(8, topRecommendedJob.matchScore || 0)}%` }}
+                                style={{ width: `${Math.min(100, Math.max(8, topRecommendedJob.matchScore || 0))}%` }}
                               />
                             </div>
                           </div>
@@ -534,6 +565,24 @@ export default function Dashboard({ userProfile, onUpdateProfile }: DashboardPro
                             </div>
                           )}
                         </div>
+
+                        <div className="mt-5 flex flex-col gap-3 sm:flex-row">
+                          <button
+                            type="button"
+                            onClick={() => openRecommendedJob(topRecommendedJob)}
+                            className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-blue-600 to-purple-600 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-blue-100 transition hover:from-blue-700 hover:to-purple-700"
+                          >
+                            Apply for recommended job
+                            <ChevronRight className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openRecommendedJob(topRecommendedJob)}
+                            className="inline-flex flex-1 items-center justify-center rounded-2xl border border-slate-200 bg-white px-5 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+                          >
+                            View job details
+                          </button>
+                        </div>
                       </div>
                     );
                   })()}
@@ -570,7 +619,7 @@ export default function Dashboard({ userProfile, onUpdateProfile }: DashboardPro
                               <div className="h-2 overflow-hidden rounded-full bg-slate-200">
                                 <div
                                   className={`h-full rounded-full bg-gradient-to-r ${tone.accent}`}
-                                  style={{ width: `${Math.max(8, job.matchScore || 0)}%` }}
+                                  style={{ width: `${Math.min(100, Math.max(8, job.matchScore || 0))}%` }}
                                 />
                               </div>
                               <p className="mt-2 text-sm text-slate-600">

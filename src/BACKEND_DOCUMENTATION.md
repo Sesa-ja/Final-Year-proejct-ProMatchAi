@@ -1,5 +1,11 @@
 # ProMatchAI Backend Documentation
 
+## Production Auth Update
+
+The backend now targets Supabase Auth, relational tables, and Row Level Security. Apply `supabase/migrations/202605100001_production_auth_schema.sql` before deploying the Edge Function.
+
+Frontend calls should use `src/utils/supabase/api.ts`, which attaches the current Supabase session access token. Older examples below that pass the public anon key directly are historical prototype references, not the recommended production pattern.
+
 ## 📚 Backend Architecture
 
 ### Overview
@@ -398,3 +404,4 @@ For questions about the backend:
 
 **Last Updated**: December 2024  
 **Version**: 1.0.0
+

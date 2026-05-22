@@ -46,7 +46,7 @@ export default function RecommendedCandidatesPanel({
           <div className="mt-4">
             {recommendedCandidates.map((recommendation) => {
               const candidate = recommendation.candidate;
-              const score = Math.round((recommendation.score || 0) * 100);
+              const score = Math.max(0, Math.min(100, Math.round((recommendation.score || 0) * 100)));
               const isShortlisted = shortlistedCandidateIds.includes(candidate.id);
               const explanations = recommendation.breakdown?.explanations || [];
 

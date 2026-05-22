@@ -4,6 +4,19 @@ import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import type { AdminApplication } from '../types/admin';
 
+const formatApplicationDate = (application: AdminApplication) => {
+  const dateValue = application.createdAt || application.appliedDate || application.updatedAt;
+  const date = dateValue ? new Date(dateValue) : null;
+  return date && !Number.isNaN(date.getTime())
+    ? date.toLocaleDateString()
+    : 'Date not available';
+};
+
+const formatStatusLabel = (status: string) =>
+  String(status || 'submitted')
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (char) => char.toUpperCase());
+
 interface ApplicationManagementPanelProps {
   applications: AdminApplication[];
   onViewUserProfile: (userId: string) => void;
@@ -55,7 +68,7 @@ export default function ApplicationManagementPanel({
                         : 'destructive'
                     }
                   >
-                    {app.status}
+                    {formatStatusLabel(app.status)}
                   </Badge>
                 </div>
                 <p className="mb-1 text-sm text-gray-600">
@@ -65,7 +78,7 @@ export default function ApplicationManagementPanel({
                   Company: {app.company || 'N/A'}
                 </p>
                 <p className="text-sm text-gray-500">
-                  Date: {new Date(app.createdAt).toLocaleDateString()}
+                  Date: {formatApplicationDate(app)}
                 </p>
                 {app.userEmail && (
                   <p className="mt-1 text-sm text-gray-600">

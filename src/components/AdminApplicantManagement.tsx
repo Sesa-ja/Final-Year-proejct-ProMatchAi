@@ -27,12 +27,23 @@ interface Application {
   userSkills?: string[];
   requiredSkills?: string[];
   introduction?: string;
+  interviewNote?: string;
+  interviewReason?: string;
+  interviewProposedAt?: string;
+  interviewMode?: 'video' | 'phone' | 'in_person';
+  interviewLocation?: string;
+  interviewAgreementStatus?: 'pending' | 'accepted' | 'rejected' | 'change_requested';
+  interviewRequestedAt?: string;
+  interviewRequestedMode?: 'video' | 'phone' | 'in_person';
+  interviewRequestedLocation?: string;
+  interviewChangeMessage?: string;
+  matchScore?: number;
 }
 
 interface AdminApplicantManagementProps {
   applications: Application[];
   users: any[];
-  onStatusChange: (applicationId: string, newStatus: ApplicationStatus) => void;
+  onStatusChange: (applicationId: string, newStatus: ApplicationStatus, updates?: Partial<Application>) => void;
   onBulkStatusChange: (applicationIds: string[], newStatus: ApplicationStatus) => void;
   onSendNotification: (applicationIds: string[]) => void;
   onDeleteApplication: (application: Application) => void;
@@ -55,6 +66,12 @@ export default function AdminApplicantManagement({
   const [showBulkActions, setShowBulkActions] = useState(false);
   const [viewingApplicant, setViewingApplicant] = useState<Application | null>(null);
 
+  const getApplicationMatchScore = (app: Application) => {
+    const fallbackScore = calculateAIMatchScore(app.userSkills || [], app.requiredSkills || []);
+    const score = Number.isFinite(app.matchScore as number) ? Number(app.matchScore) : fallbackScore;
+    return Math.max(0, Math.min(100, Math.round(score)));
+  };
+
   // Get unique positions
   const uniquePositions = Array.from(new Set(applications.map(app => app.jobTitle)));
 
@@ -75,8 +92,8 @@ export default function AdminApplicantManagement({
       if (sortBy === 'date') {
         return new Date(b.appliedDate).getTime() - new Date(a.appliedDate).getTime();
       } else if (sortBy === 'match') {
-        const matchA = calculateAIMatchScore(a.userSkills || [], a.requiredSkills || []);
-        const matchB = calculateAIMatchScore(b.userSkills || [], b.requiredSkills || []);
+        const matchA = getApplicationMatchScore(a);
+        const matchB = getApplicationMatchScore(b);
         return matchB - matchA;
       } else {
         return a.userName.localeCompare(b.userName);
@@ -105,8 +122,8 @@ export default function AdminApplicantManagement({
       under_review: 'bg-blue-100 text-blue-700',
       shortlisted: 'bg-purple-100 text-purple-700',
       interview_scheduled: 'bg-teal-100 text-teal-700',
-      accepted: 'bg-green-100 text-green-700',
-      rejected: 'bg-red-100 text-red-700',
+      accepted: 'bg-gradient-to-r from-emerald-50 to-lime-50 text-emerald-700 ring-1 ring-emerald-200',
+      rejected: 'bg-rose-50 text-rose-700 ring-1 ring-rose-200',
     };
     return colors[status];
   };
@@ -149,7 +166,7 @@ export default function AdminApplicantManagement({
     const csvContent = [
       ['Name', 'Email', 'Position', 'Company', 'Status', 'Applied Date', 'Match Score'],
       ...filteredApplications.map(app => {
-        const matchScore = calculateAIMatchScore(app.userSkills || [], app.requiredSkills || []);
+        const matchScore = getApplicationMatchScore(app);
         return [
           app.userName,
           app.userEmail,
@@ -173,11 +190,12 @@ export default function AdminApplicantManagement({
   // Get top recommended candidate
   const topCandidate = filteredApplications.length > 0 
     ? filteredApplications.reduce((top, current) => {
-        const topMatch = calculateAIMatchScore(top.userSkills || [], top.requiredSkills || []);
-        const currentMatch = calculateAIMatchScore(current.userSkills || [], current.requiredSkills || []);
+        const topMatch = getApplicationMatchScore(top);
+        const currentMatch = getApplicationMatchScore(current);
         return currentMatch > topMatch ? current : top;
       })
     : null;
+  const topCandidateMatchScore = topCandidate ? getApplicationMatchScore(topCandidate) : 0;
 
   return (
     <div className="space-y-6">
@@ -229,7 +247,7 @@ export default function AdminApplicantManagement({
       </div>
 
       {/* Top Recommended Candidate Banner */}
-      {topCandidate && calculateAIMatchScore(topCandidate.userSkills || [], topCandidate.requiredSkills || []) >= 80 && (
+      {topCandidate && topCandidateMatchScore >= 80 && (
         <Card className="bg-gradient-to-r from-purple-50 to-blue-50 border-purple-200">
           <CardContent className="p-4">
             <div className="flex items-center gap-3">
@@ -245,7 +263,7 @@ export default function AdminApplicantManagement({
                   {topCandidate.userName} - {topCandidate.jobTitle}
                 </div>
                 <div className="text-sm text-gray-600">
-                  {calculateAIMatchScore(topCandidate.userSkills || [], topCandidate.requiredSkills || [])}% AI Match Score
+                  {topCandidateMatchScore}% AI Match Score
                 </div>
               </div>
               <Button 
@@ -458,7 +476,7 @@ export default function AdminApplicantManagement({
 
           <div className="space-y-3 md:hidden">
             {filteredApplications.map((app) => {
-              const matchScore = calculateAIMatchScore(app.userSkills || [], app.requiredSkills || []);
+              const matchScore = getApplicationMatchScore(app);
               const isTopCandidate = app.id === topCandidate?.id && matchScore >= 80;
 
               return (
@@ -531,7 +549,7 @@ export default function AdminApplicantManagement({
                       className={`h-2.5 rounded-full ${
                         matchScore >= 80 ? 'bg-green-600' : matchScore >= 60 ? 'bg-yellow-600' : 'bg-orange-600'
                       }`}
-                      style={{ width: `${matchScore}%` }}
+                      style={{ width: `${Math.min(100, matchScore)}%` }}
                     />
                   </div>
                 </div>
@@ -560,7 +578,7 @@ export default function AdminApplicantManagement({
               </thead>
               <tbody>
                 {filteredApplications.map((app) => {
-                  const matchScore = calculateAIMatchScore(app.userSkills || [], app.requiredSkills || []);
+                  const matchScore = getApplicationMatchScore(app);
                   const isTopCandidate = app.id === topCandidate?.id && matchScore >= 80;
 
                   return (
@@ -601,7 +619,7 @@ export default function AdminApplicantManagement({
                                   matchScore >= 60 ? 'bg-yellow-600' :
                                   'bg-orange-600'
                                 }`}
-                                style={{ width: `${matchScore}%` }}
+                                style={{ width: `${Math.min(100, matchScore)}%` }}
                               />
                             </div>
                           </div>
@@ -666,8 +684,8 @@ export default function AdminApplicantManagement({
         <AdminApplicantProfile
           application={viewingApplicant}
           onClose={() => setViewingApplicant(null)}
-          onStatusChange={(newStatus) => {
-            onStatusChange(viewingApplicant.id, newStatus);
+          onStatusChange={(newStatus, updates) => {
+            onStatusChange(viewingApplicant.id, newStatus, updates);
             setViewingApplicant(null);
           }}
         />

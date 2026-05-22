@@ -2,6 +2,7 @@ import { useState } from 'react';
 import MobileAuthLogin from './MobileAuthLogin';
 import MobileAuthSignup from './MobileAuthSignup';
 import MobileAuthForgotPassword from './MobileAuthForgotPassword';
+import { toast } from './ui/toast';
 
 interface MobileAuthWrapperProps {
   userType: 'refugee' | 'employer';
@@ -21,8 +22,7 @@ export default function MobileAuthWrapper({
   const [currentScreen, setCurrentScreen] = useState<AuthScreen>('login');
 
   const handleGoogleLogin = () => {
-    // Simulate Google OAuth
-    alert('Google login integration would go here');
+    toast.info('Google sign-in is available on the main auth screens after Supabase OAuth is configured.', 'Social Login');
   };
 
   const handleResetPassword = async (email: string) => {

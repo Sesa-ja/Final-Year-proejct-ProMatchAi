@@ -15,6 +15,7 @@ export interface CandidateProfile {
   skills: string[];
   learning: string[];
   experience: string[];
+  education: string[];
   location: string;
   badges: string[];
   interests: string[];
@@ -159,6 +160,7 @@ const buildText = (candidate: CandidateProfile, opportunity: OpportunityProfile)
     candidate.skills.join(' '),
     candidate.learning.join(' '),
     candidate.experience.join(' '),
+    candidate.education.join(' '),
     candidate.interests.join(' '),
     candidate.preferredSectors.join(' '),
   ]
@@ -242,6 +244,11 @@ export const normalizeCandidateProfile = (raw: any): CandidateProfile => {
           .map((item: any) => [item.position, item.company, item.description].filter(Boolean).join(' '))
           .filter(Boolean)
       : toStringArray(raw.experience),
+    education: Array.isArray(raw.education)
+      ? raw.education
+          .map((item: any) => [item.degree, item.field, item.school].filter(Boolean).join(' '))
+          .filter(Boolean)
+      : toStringArray(raw.education),
     location: raw.location || '',
     badges: uniqueNormalized([
       ...toStringArray(raw.badges),
@@ -307,6 +314,7 @@ export const passesHardFilters = (candidate: CandidateProfile, opportunity: Oppo
   if (
     opportunity.locationIsMandatory &&
     opportunity.location &&
+    candidate.location &&
     normalizeValue(candidate.location) !== normalizeValue(opportunity.location)
   ) {
     reasons.push('Mandatory location requirement not met');

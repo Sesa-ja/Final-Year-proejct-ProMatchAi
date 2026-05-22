@@ -1,4 +1,6 @@
 project_id = "zhchxnkqqxjrqieyqxco"
 
 [functions.make-server-215f50be]
+# JWTs are validated inside the Hono function so browser CORS preflight
+# requests can still reach the function and receive proper CORS headers.
 verify_jwt = false

@@ -1,11 +1,11 @@
-import { X, CheckCircle, AlertCircle, Info, AlertTriangle } from 'lucide-react';
+import { X, CheckCircle, AlertCircle, Info, AlertTriangle, Loader2 } from 'lucide-react';
 import { useState, useEffect } from 'react';
 
 export interface Toast {
   id: string;
   title?: string;
   description: string;
-  type: 'success' | 'error' | 'info' | 'warning';
+  type: 'success' | 'error' | 'info' | 'warning' | 'loading';
   duration?: number;
 }
 
@@ -28,6 +28,7 @@ function ToastItem({ toast, onClose }: ToastProps) {
     error: <AlertCircle className="w-5 h-5 text-red-500" />,
     info: <Info className="w-5 h-5 text-blue-500" />,
     warning: <AlertTriangle className="w-5 h-5 text-orange-500" />,
+    loading: <Loader2 className="w-5 h-5 animate-spin text-violet-500" />,
   };
 
   const colors = {
@@ -35,22 +36,25 @@ function ToastItem({ toast, onClose }: ToastProps) {
     error: 'border-l-4 border-red-500 bg-red-50',
     info: 'border-l-4 border-blue-500 bg-blue-50',
     warning: 'border-l-4 border-orange-500 bg-orange-50',
+    loading: 'border-l-4 border-violet-500 bg-violet-50',
   };
 
   return (
     <div
-      className={`${colors[toast.type]} rounded-lg shadow-lg p-4 mb-3 flex items-start gap-3 animate-slide-in-right max-w-md`}
+      className={`${colors[toast.type]} w-[calc(100vw-2rem)] max-w-md rounded-2xl border border-white/70 p-4 mb-3 flex items-start gap-3 animate-slide-in-right shadow-[0_18px_45px_rgba(15,23,42,0.16)] backdrop-blur`}
+      role={toast.type === 'error' ? 'alert' : 'status'}
     >
       {icons[toast.type]}
       <div className="flex-1">
         {toast.title && (
-          <h4 className="text-sm text-gray-900 mb-1">{toast.title}</h4>
+          <h4 className="mb-1 text-sm font-semibold text-slate-900">{toast.title}</h4>
         )}
-        <p className="text-sm text-gray-700">{toast.description}</p>
+        <p className="text-sm leading-5 text-slate-700">{toast.description}</p>
       </div>
       <button
         onClick={() => onClose(toast.id)}
-        className="text-gray-400 hover:text-gray-600 transition-colors"
+        className="rounded-full p-1 text-slate-400 transition-colors hover:bg-white/70 hover:text-slate-600"
+        aria-label="Dismiss notification"
       >
         <X className="w-4 h-4" />
       </button>
@@ -65,7 +69,7 @@ interface ToastContainerProps {
 
 export function ToastContainer({ toasts, onClose }: ToastContainerProps) {
   return (
-    <div className="fixed top-4 right-4 z-50 space-y-2">
+    <div className="fixed right-4 top-4 z-[100] space-y-2 sm:right-5 sm:top-5">
       {toasts.map((toast) => (
         <ToastItem key={toast.id} toast={toast} onClose={onClose} />
       ))}
@@ -111,6 +115,16 @@ export const toast = {
       type: 'warning',
       description,
       title,
+    };
+    listeners.forEach((listener) => listener(newToast));
+  },
+  loading: (description: string, title?: string) => {
+    const newToast: Toast = {
+      id: `toast-${toastId++}`,
+      type: 'loading',
+      description,
+      title,
+      duration: 8000,
     };
     listeners.forEach((listener) => listener(newToast));
   },

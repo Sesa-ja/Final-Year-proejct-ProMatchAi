@@ -21,6 +21,8 @@ interface ShortlistManagementProps {
   contactCandidate: (record: ShortlistRecord, candidate?: AdminUser, opportunity?: AdminJob) => void;
   openCandidateProfile: (candidate?: AdminUser) => void;
   removeShortlistRecord: (record: ShortlistRecord) => void;
+  acceptCandidateRequestedSchedule: (record: ShortlistRecord, candidate?: AdminUser, opportunity?: AdminJob) => void;
+  rejectCandidateRequestedSchedule: (record: ShortlistRecord, candidate?: AdminUser, opportunity?: AdminJob) => void;
 }
 
 export default function ShortlistManagement({
@@ -39,6 +41,8 @@ export default function ShortlistManagement({
   contactCandidate,
   openCandidateProfile,
   removeShortlistRecord,
+  acceptCandidateRequestedSchedule,
+  rejectCandidateRequestedSchedule,
 }: ShortlistManagementProps) {
   return (
     <Card className="overflow-hidden rounded-[24px] border border-[#D9E6F2] shadow-sm">
@@ -146,10 +150,75 @@ export default function ShortlistManagement({
                         Saved on {new Date(record.createdAt).toLocaleDateString()}
                       </p>
                       {record.invitationStatus === 'interview_scheduled' && (
-                        <div className="mt-3 rounded-lg bg-green-50 px-3 py-2 text-sm text-green-700">
-                          Interview invited
-                          {record.invitedAt ? ` on ${new Date(record.invitedAt).toLocaleDateString()}` : ''}
-                          {record.invitationNote ? `: ${record.invitationNote}` : ''}
+                        <div className="mt-3 space-y-2 rounded-lg bg-green-50 px-3 py-2 text-sm text-green-800">
+                          <div className="font-medium">
+                            Interview proposal sent
+                            {record.invitedAt ? ` on ${new Date(record.invitedAt).toLocaleDateString()}` : ''}
+                          </div>
+                          {record.interviewProposedAt && (
+                            <div>Proposed time: {new Date(record.interviewProposedAt).toLocaleString()}</div>
+                          )}
+                          {record.interviewMode && (
+                            <div>Format: {record.interviewMode.replace(/_/g, ' ')}</div>
+                          )}
+                          {record.interviewLocation && (
+                            <div>Location/link: {record.interviewLocation}</div>
+                          )}
+                          {record.interviewReason && (
+                            <div>Reason: {record.interviewReason}</div>
+                          )}
+                          <Badge variant="outline" className="rounded-full border-green-200 bg-white text-green-700">
+                            Candidate response: {record.interviewAgreementStatus === 'accepted'
+                              ? 'Accepted'
+                              : record.interviewAgreementStatus === 'change_requested'
+                              ? 'Change requested'
+                              : 'Pending'}
+                          </Badge>
+                          {record.interviewAgreementStatus === 'change_requested' && (
+                            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
+                              <div className="font-medium">Candidate requested changes</div>
+                              {record.interviewRequestedAt && (
+                                <div className="mt-1">Requested time: {new Date(record.interviewRequestedAt).toLocaleString()}</div>
+                              )}
+                              {record.interviewRequestedMode && (
+                                <div className="mt-1">Preferred format: {record.interviewRequestedMode.replace(/_/g, ' ')}</div>
+                              )}
+                              {record.interviewRequestedLocation && (
+                                <div className="mt-1">Candidate details: {record.interviewRequestedLocation}</div>
+                              )}
+                              {record.interviewChangeMessage && (
+                                <div className="mt-1">Reason: {record.interviewChangeMessage}</div>
+                              )}
+                              <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  onClick={() => acceptCandidateRequestedSchedule(record, candidate, opportunity)}
+                                  className="h-9 rounded-xl bg-green-600 text-white hover:bg-green-700"
+                                >
+                                  Accept changes
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => rejectCandidateRequestedSchedule(record, candidate, opportunity)}
+                                  className="h-9 rounded-xl border-amber-300 text-amber-800 hover:bg-amber-100"
+                                >
+                                  Reject
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => openInviteDialog(record, candidate, opportunity)}
+                                  className="h-9 rounded-xl"
+                                >
+                                  Suggest another
+                                </Button>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>

@@ -56,7 +56,13 @@
       outDir: 'build',
     },
     server: {
-      port: 3000,
-      open: true,
+      host: '127.0.0.1',
+      port: 3003,
+      strictPort: true,
+      open: false,
+      watch: {
+        // Ignore build outputs and native/android build folders to avoid noisy reloads
+        ignored: ['**/build/**', '**/android/**'],
+      },
     },
   });

@@ -49,12 +49,12 @@ export default function NotificationBell({ onClick, userProfile }: NotificationB
   return (
     <button
       onClick={onClick}
-      className="relative rounded-full p-2 transition-colors hover:bg-slate-50"
+      className="relative rounded-full p-2 transition-colors hover:bg-[#F1F6FF]"
       aria-label="Notifications"
     >
-      <Bell className="w-4.5 h-4.5 text-slate-700" />
+      <Bell className="h-4.5 w-4.5 text-[#2E63C3]" />
       {unreadCount > 0 && (
-        <div className="absolute -top-1 -right-1 bg-gradient-to-r from-red-500 to-pink-500 text-white text-xs rounded-full min-w-[18px] h-[18px] flex items-center justify-center font-bold shadow-lg animate-pulse">
+        <div className="absolute -right-1 -top-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-gradient-to-r from-orange-500 to-pink-500 px-1 text-xs font-bold text-white shadow-lg">
           {unreadCount > 9 ? '9+' : unreadCount}
         </div>
       )}

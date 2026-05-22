@@ -3,28 +3,24 @@ import { Eye, EyeOff, Mail, Lock, User as UserIcon, ArrowLeft, Sparkles, Search 
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
-import { Language } from '../App';
+import type { Language, OAuthProvider } from '../App';
+import { supportedLanguages } from '../utils/translations';
 
 interface RefugeeSignupProps {
   onSignup: (email: string, password: string, name: string, language: Language) => void;
+  onSocialAuth: (provider: OAuthProvider, language: Language, name?: string) => Promise<void> | void;
   onBackToLogin: () => void;
   language: Language;
 }
 
-const languages: Array<{ code: Language; name: string; nativeLabel: string; shortCode: string }> = [
-  { code: 'en', name: 'English', nativeLabel: 'English', shortCode: 'EN' },
-  { code: 'de', name: 'German', nativeLabel: 'Deutsch', shortCode: 'DE' },
-  { code: 'fr', name: 'French', nativeLabel: 'Francais', shortCode: 'FR' },
-  { code: 'ar', name: 'Arabic', nativeLabel: 'Arabic', shortCode: 'AR' },
-  { code: 'es', name: 'Spanish', nativeLabel: 'Espanol', shortCode: 'ES' },
-  { code: 'uk', name: 'Ukrainian', nativeLabel: 'Ukrainian', shortCode: 'UA' },
-  { code: 'it', name: 'Italian', nativeLabel: 'Italiano', shortCode: 'IT' },
-  { code: 'tr', name: 'Turkish', nativeLabel: 'Turkce', shortCode: 'TR' },
-  { code: 'fa', name: 'Farsi', nativeLabel: 'Farsi', shortCode: 'FA' },
-  { code: 'ru', name: 'Russian', nativeLabel: 'Russkiy', shortCode: 'RU' },
-];
+const languages = supportedLanguages.map((language) => ({
+  code: language.code,
+  name: language.englishName,
+  nativeLabel: language.nativeName,
+  shortCode: language.shortName,
+}));
 
-export default function RefugeeSignup({ onSignup, onBackToLogin, language }: RefugeeSignupProps) {
+export default function RefugeeSignup({ onSignup, onSocialAuth, onBackToLogin, language }: RefugeeSignupProps) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -34,6 +30,7 @@ export default function RefugeeSignup({ onSignup, onBackToLogin, language }: Ref
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [agreeToTerms, setAgreeToTerms] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [socialLoading, setSocialLoading] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [languageSearch, setLanguageSearch] = useState('');
 
@@ -75,22 +72,16 @@ export default function RefugeeSignup({ onSignup, onBackToLogin, language }: Ref
     }
   };
 
-  const handleGoogleSignup = () => {
-    const googleUser = {
-      name: 'Demo User (Google)',
-      email: `google.user.${Date.now()}@gmail.com`,
-    };
-
-    setLoading(true);
+  const handleSocialSignup = async (provider: OAuthProvider) => {
+    setError('');
+    setSocialLoading(provider);
     try {
-      onSignup(googleUser.email, 'google-oauth-login', googleUser.name, selectedLanguage);
+      await onSocialAuth(provider, selectedLanguage, name.trim() || undefined);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : `Could not start ${provider} signup.`);
     } finally {
-      setLoading(false);
+      setSocialLoading(null);
     }
-  };
-
-  const handleSocialSignup = (provider: string) => {
-    alert(`${provider} signup UI is ready. Connect ${provider} OAuth in Supabase to make it functional.`);
   };
 
   return (
@@ -119,8 +110,9 @@ export default function RefugeeSignup({ onSignup, onBackToLogin, language }: Ref
 
           <button
             type="button"
-            onClick={handleGoogleSignup}
-            className="mb-4 flex h-12 w-full items-center justify-center gap-3 rounded-2xl border border-slate-200 bg-white text-slate-700 shadow-sm transition hover:border-slate-300 hover:bg-slate-50"
+            onClick={() => handleSocialSignup('google')}
+            disabled={Boolean(socialLoading)}
+            className="mb-4 flex h-12 w-full items-center justify-center gap-3 rounded-2xl border border-slate-200 bg-white text-slate-700 shadow-sm transition hover:border-slate-300 hover:bg-slate-50 disabled:opacity-60"
           >
             <svg className="w-5 h-5" viewBox="0 0 24 24">
               <path
@@ -140,36 +132,32 @@ export default function RefugeeSignup({ onSignup, onBackToLogin, language }: Ref
                 d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
               />
             </svg>
-            <span className="font-medium text-slate-700">Continue with Google</span>
+            <span className="font-medium text-slate-700">
+              {socialLoading === 'google' ? 'Connecting...' : 'Continue with Google'}
+            </span>
           </button>
 
           <div className="mb-6">
             <p className="mb-4 text-center text-sm text-slate-500">Or sign up with social networks</p>
             <div className="flex items-center justify-center gap-4">
-              <button
-                type="button"
-                onClick={() => handleSocialSignup('Facebook')}
-                className="flex h-12 w-12 items-center justify-center rounded-full border border-blue-100 bg-white text-[#1877F2] shadow-sm transition hover:-translate-y-0.5 hover:shadow-md"
-                aria-label="Continue with Facebook"
-              >
-                <span className="text-xl font-semibold">f</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSocialSignup('Apple')}
-                className="flex h-12 w-12 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-900 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md"
-                aria-label="Continue with Apple"
-              >
-                <span className="text-lg font-semibold">A</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSocialSignup('X')}
-                className="flex h-12 w-12 items-center justify-center rounded-full border border-sky-100 bg-white text-sky-500 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md"
-                aria-label="Continue with X"
-              >
-                <span className="text-base font-semibold">X</span>
-              </button>
+              {[
+                { provider: 'facebook' as const, label: 'f', title: 'Facebook', className: 'text-[#1877F2]' },
+                { provider: 'twitter' as const, label: 'X', title: 'X', className: 'text-slate-900' },
+                { provider: 'linkedin_oidc' as const, label: 'in', title: 'LinkedIn', className: 'text-[#0A66C2]' },
+                { provider: 'apple' as const, label: 'A', title: 'Apple', className: 'text-slate-900' },
+              ].map((item) => (
+                <button
+                  key={item.provider}
+                  type="button"
+                  onClick={() => handleSocialSignup(item.provider)}
+                  disabled={Boolean(socialLoading)}
+                  className={`flex h-12 w-12 items-center justify-center rounded-full border border-slate-200 bg-white shadow-sm transition hover:-translate-y-0.5 hover:shadow-md disabled:opacity-60 ${item.className}`}
+                  aria-label={`Continue with ${item.title}`}
+                  title={`Continue with ${item.title}`}
+                >
+                  <span className="text-base font-semibold">{socialLoading === item.provider ? '...' : item.label}</span>
+                </button>
+              ))}
             </div>
           </div>
 

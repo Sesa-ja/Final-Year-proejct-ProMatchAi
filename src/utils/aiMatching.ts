@@ -9,17 +9,55 @@ export interface AIMatchDetails {
   reasons: string[];
 }
 
-export function calculateAIMatchScore(userSkills: string[], requiredSkills: string[]): number {
-  if (requiredSkills.length === 0) return 50;
-  
-  const matchingSkills = userSkills.filter(skill => 
-    requiredSkills.some(reqSkill => 
-      reqSkill.toLowerCase().includes(skill.toLowerCase()) || 
-      skill.toLowerCase().includes(reqSkill.toLowerCase())
-    )
+const clampPercentage = (value: number) => {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(100, Math.round(value)));
+};
+
+const normalizeSkill = (value: string) => value.trim().toLowerCase();
+
+const skillsOverlap = (left: string, right: string) => {
+  const normalizedLeft = normalizeSkill(left);
+  const normalizedRight = normalizeSkill(right);
+  if (!normalizedLeft || !normalizedRight) return false;
+
+  return (
+    normalizedLeft === normalizedRight ||
+    normalizedLeft.includes(normalizedRight) ||
+    normalizedRight.includes(normalizedLeft)
   );
-  
-  return Math.round((matchingSkills.length / requiredSkills.length) * 100);
+};
+
+export function getMatchingRequiredSkills(userSkills: string[] = [], requiredSkills: string[] = []): string[] {
+  const matched = new Set<string>();
+
+  requiredSkills.forEach((requiredSkill) => {
+    if (userSkills.some((userSkill) => skillsOverlap(userSkill, requiredSkill))) {
+      matched.add(requiredSkill.trim());
+    }
+  });
+
+  return Array.from(matched).filter(Boolean);
+}
+
+export function getMatchingUserSkills(userSkills: string[] = [], requiredSkills: string[] = []): string[] {
+  const matched = new Set<string>();
+
+  userSkills.forEach((userSkill) => {
+    if (requiredSkills.some((requiredSkill) => skillsOverlap(userSkill, requiredSkill))) {
+      matched.add(userSkill.trim());
+    }
+  });
+
+  return Array.from(matched).filter(Boolean);
+}
+
+export function calculateAIMatchScore(userSkills: string[], requiredSkills: string[]): number {
+  const uniqueRequiredSkills = Array.from(new Set((requiredSkills || []).map(normalizeSkill).filter(Boolean)));
+  if (uniqueRequiredSkills.length === 0) return 50;
+
+  const matchingRequiredSkills = getMatchingRequiredSkills(userSkills || [], requiredSkills || []);
+  return clampPercentage((matchingRequiredSkills.length / uniqueRequiredSkills.length) * 100);
 }
 
 export function getMatchConfidence(matchScore: number): MatchConfidence {
@@ -114,17 +152,11 @@ export function calculateAIMatchDetails(
   language: 'en' | 'ar' | 'fr' | 'de' | 'uk' | 'es'
 ): AIMatchDetails {
   const matchScore = calculateAIMatchScore(userSkills, requiredSkills);
-  const matchingSkills = userSkills.filter(skill => 
-    requiredSkills.some(reqSkill => 
-      reqSkill.toLowerCase().includes(skill.toLowerCase()) || 
-      skill.toLowerCase().includes(reqSkill.toLowerCase())
-    )
-  );
-  const skillsMatched = matchingSkills.length;
-  const skillsRequired = requiredSkills.length;
-  const matchPercentage = skillsRequired > 0 
-    ? Math.round((skillsMatched / skillsRequired) * 100)
-    : 50;
+  const matchingRequiredSkills = getMatchingRequiredSkills(userSkills || [], requiredSkills || []);
+  const uniqueRequiredSkills = Array.from(new Set((requiredSkills || []).map(normalizeSkill).filter(Boolean)));
+  const skillsMatched = matchingRequiredSkills.length;
+  const skillsRequired = uniqueRequiredSkills.length;
+  const matchPercentage = skillsRequired > 0 ? matchScore : 50;
   
   const confidence = getMatchConfidence(matchPercentage);
   
@@ -139,8 +171,8 @@ export function calculateAIMatchDetails(
 
   const confidenceLabel = (confidenceLabels[language] || confidenceLabels.en)[confidence];
   
-  const missingSkills = requiredSkills.filter(skill => !matchingSkills.includes(skill));
-  const reasons = generateAIExplanation(matchingSkills, missingSkills, matchPercentage, language);
+  const missingSkills = requiredSkills.filter((skill) => !matchingRequiredSkills.some((matched) => skillsOverlap(matched, skill)));
+  const reasons = generateAIExplanation(matchingRequiredSkills, missingSkills, matchPercentage, language);
 
   return {
     confidence,
